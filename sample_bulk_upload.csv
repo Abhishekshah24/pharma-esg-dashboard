@@ -1,0 +1,9 @@
+metric_id,geography,period,numerator,numerator_unit,denominator,denominator_unit,notes
+G01,500034,2026-06,3,count,,,June NSQ alerts - plant level
+S03,560001,FY25-26,45,,180,,CSR healthcare spend vs total CSR spend
+X99,500034,2026-06,10,,,,Unknown metric_id - should be rejected
+G04,500034,2026-06,abc,count,,,Non-numeric value - should be rejected
+G02,500034,2026-06,10,count,0,count,Zero denominator - should be rejected
+G01,12AB56,2026-06,2,count,,,Malformed pincode - should be flagged for review not rejected
+S01,500034,2026-06,25,count,1,million_hours,LTIFR ratio of 25 is implausibly high - should be flagged for review
+G01,500034,2026-06,3,count,,,Duplicate of row 1 (same metric_id/geography/period) - should be flagged
