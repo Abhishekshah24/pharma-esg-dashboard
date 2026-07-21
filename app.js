@@ -50,6 +50,28 @@ const SCORING_RUBRIC = {
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
+// Consistent per-pillar identity color, from the same validated categorical
+// palette used everywhere else (see dataviz skill) -- one fixed hue per
+// pillar, used everywhere that pillar appears (cards, headers, charts,
+// meters). Status colors (good/warning/critical for "ahead of peers" etc.)
+// are intentionally separate and never overridden by this, so color always
+// means one thing consistently across the whole app.
+const PILLAR_ACCENT = {
+  Environmental: { hex: "#199e70", wash: "rgba(25,158,112,0.14)" },
+  Social: { hex: "#3987e5", wash: "rgba(57,135,229,0.14)" },
+  Governance: { hex: "#9085e9", wash: "rgba(144,133,233,0.14)" },
+};
+function applyPillarScope(el, pillar) {
+  const accent = PILLAR_ACCENT[pillar];
+  if (accent) {
+    el.style.setProperty("--pillar-accent", accent.hex);
+    el.style.setProperty("--pillar-wash", accent.wash);
+  } else {
+    el.style.removeProperty("--pillar-accent");
+    el.style.removeProperty("--pillar-wash");
+  }
+}
+
 function normalizedSubscore(metric) {
   const cfg = SCORING_RUBRIC[metric.metric_id];
   if (!cfg || metric.company_value === null) return null;
@@ -108,20 +130,23 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 function pendingBadge() {
-  return `<span class="badge badge-pending">Data pending</span>`;
+  return `<span class="badge badge-pending">&#9679; Data pending</span>`;
 }
 function benchmarkPendingBadge() {
-  return `<span class="badge badge-pending">No benchmark yet</span>`;
+  return `<span class="badge badge-pending">&#9679; No benchmark yet</span>`;
 }
+// Position badges use the reserved status palette (good/warning/critical) since
+// "ahead of / behind / at peer avg" is a state, not a series -- never the
+// categorical chart colors, and always icon (dot) + label, never color alone.
 function percentileBadge(metricId) {
   const m = DL.getMetric(metricId);
   if (m.company_value === null) return pendingBadge(); // TBD metric itself -- not merely a missing benchmark
   const p = DL.computePercentile(metricId);
   if (p.status === "insufficient_data") return benchmarkPendingBadge();
-  if (p.status === "labeled") return `<span class="badge badge-atpar">${escapeHtml(p.bucket)}</span>`;
-  const cls = p.position === "ahead" ? "badge-ahead" : p.position === "behind" ? "badge-behind" : "badge-atpar";
+  if (p.status === "labeled") return `<span class="badge badge-warning">&#9679; ${escapeHtml(p.bucket)}</span>`;
+  const cls = p.position === "ahead" ? "badge-good" : p.position === "behind" ? "badge-critical" : "badge-warning";
   const label = p.position === "ahead" ? "Ahead of peer avg" : p.position === "behind" ? "Behind peer avg" : "At peer avg";
-  return `<span class="badge ${cls}">${label}</span>`;
+  return `<span class="badge ${cls}">&#9679; ${label}</span>`;
 }
 function trendArrow(metric) {
   if (metric.peer_avg === null || metric.company_value_numeric === null) return "";
@@ -132,10 +157,32 @@ function trendArrow(metric) {
     ? `<span class="arrow-up" title="Better than peer avg (${pa})">&#9650;</span>`
     : `<span class="arrow-down" title="Worse than peer avg (${pa})">&#9660;</span>`;
 }
+// A unit suffix is worth showing only for plain single numbers -- skip it for
+// categorical ratings (unit is a description, not a unit) and for compound/count
+// values whose unit string would just repeat "count" or duplicate a "/" already
+// present in the value itself (e.g. G05's "22 voluntary / 0 forced").
+function unitSuffix(metric) {
+  if (metric.data_type === "categorical") return "";
+  if (metric.unit && metric.unit.toLowerCase().includes("count")) return "";
+  if (metric.unit && metric.unit.includes("/")) return "";
+  return metric.unit ? ` ${metric.unit}` : "";
+}
 function formatValue(metric) {
   if (metric.company_value === null) return pendingBadge();
-  const unit = metric.unit && metric.unit.toLowerCase().includes("count") ? "" : ` ${metric.unit}`;
-  return `${escapeHtml(String(metric.company_value))}${metric.data_type === "categorical" || metric.unit.includes("/") ? "" : escapeHtml(unit)}`;
+  return `${escapeHtml(String(metric.company_value))}${escapeHtml(unitSuffix(metric))}`;
+}
+
+// YoY delta chip -- from the CSV's own trend_yoy_pct column (real, not derived
+// from the synthetic series). "Good" direction depends on the metric's
+// lower-is-better vs higher-is-better sense from SCORING_RUBRIC.
+function yoyChip(metric) {
+  if (metric.trend_yoy_pct === null) return "";
+  const v = metric.trend_yoy_pct;
+  const lowerIsBetter = SCORING_RUBRIC[metric.metric_id]?.direction === "lower";
+  const improved = lowerIsBetter ? v < 0 : v > 0;
+  const cls = v === 0 ? "badge-warning" : improved ? "badge-good" : "badge-critical";
+  const arrow = v > 0 ? "&#9650;" : v < 0 ? "&#9660;" : "&#9679;";
+  return `<span class="badge ${cls}">${arrow} ${v > 0 ? "+" : ""}${v}% YoY</span>`;
 }
 
 const SYNTHETIC_LABEL =
@@ -157,25 +204,43 @@ function navigate(hash) {
 function render() {
   destroyCharts();
   const { route, params } = parseHash();
-  document.querySelectorAll("#main-nav button").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll("#main-nav button").forEach((b) => {
+    b.classList.remove("active");
+    b.style.background = "";
+    b.style.borderColor = "";
+  });
   const app = document.getElementById("app");
 
+  function setActiveNav(id, accentHex) {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.classList.add("active");
+    if (accentHex) {
+      btn.style.background = accentHex;
+      btn.style.borderColor = accentHex;
+    }
+  }
+
   if (route === "overview") {
-    document.getElementById("nav-overview").classList.add("active");
+    setActiveNav("nav-overview");
+    applyPillarScope(app, null);
     app.innerHTML = renderOverview();
     wireOverview();
   } else if (route === "pillar") {
     const pillar = params[0];
-    const navId = "nav-pillar-" + pillar;
-    const navBtn = document.getElementById(navId);
-    if (navBtn) navBtn.classList.add("active");
+    setActiveNav("nav-pillar-" + pillar, PILLAR_ACCENT[pillar]?.hex);
+    applyPillarScope(app, pillar);
     app.innerHTML = renderPillar(pillar);
     wirePillar(pillar);
   } else if (route === "metric") {
+    const m = DL.getMetric(params[0]);
+    if (m) setActiveNav("nav-pillar-" + m.pillar, PILLAR_ACCENT[m.pillar]?.hex);
+    applyPillarScope(app, m?.pillar);
     app.innerHTML = renderMetricDetail(params[0]);
     wireMetricDetail(params[0]);
   } else if (route === "entry") {
-    document.getElementById("nav-entry").classList.add("active");
+    setActiveNav("nav-entry");
+    applyPillarScope(app, null);
     app.innerHTML = renderDataEntry(params[0]);
     wireDataEntry(params[0]);
   } else {
@@ -210,7 +275,7 @@ function renderOverview() {
       )
       .join("");
     return `
-      <div class="card pillar-card clickable" data-pillar="${pillar}">
+      <div class="card pillar-card clickable" data-pillar="${pillar}" style="--card-accent:${PILLAR_ACCENT[pillar].hex};">
         <h2>${pillar} ${infoIcon(SCORE_TOOLTIP)}</h2>
         <div class="pillar-score">${score === null ? "&mdash;" : score}</div>
         <div class="pillar-score-sub">scored ${scored} of ${total} metrics${score === null ? " (no scoreable data yet)" : ""}</div>
@@ -264,7 +329,7 @@ function renderPillar(pillar) {
   return `
     <span class="back-link" id="back-overview">&larr; Executive Overview</span>
     <header class="app-header" style="padding:0 0 16px 0;">
-      <h1>${pillar}</h1>
+      <h1 class="pillar-heading">${pillar}</h1>
       <div class="fy-label">All ${metrics.length} metrics in this pillar</div>
     </header>
     <div class="segmented" id="window-toggle">
@@ -279,7 +344,7 @@ function renderPillar(pillar) {
   `;
 }
 
-function drawSparkline(canvas, series) {
+function drawSparkline(canvas, series, accentHex) {
   if (!series.length) return;
   const ctx = canvas.getContext("2d");
   const chart = new Chart(ctx, {
@@ -289,8 +354,8 @@ function drawSparkline(canvas, series) {
       datasets: [
         {
           data: series.map((r) => r.value),
-          borderColor: "#4fb8e8",
-          borderWidth: 1.5,
+          borderColor: accentHex || "#3987e5",
+          borderWidth: 2,
           pointRadius: 0,
           tension: 0.3,
         },
@@ -318,98 +383,179 @@ function wirePillar(pillar) {
     row.addEventListener("click", () => navigate("metric/" + row.dataset.metric));
     const canvas = row.querySelector("canvas[data-spark]");
     const series = DL.getTimeseries(row.dataset.metric, pillarWindowDays);
-    if (series.length) drawSparkline(canvas, series);
+    if (series.length) drawSparkline(canvas, series, PILLAR_ACCENT[pillar]?.hex);
   });
 }
 
 // ---------------------------------------------------------------------------
 // Metric Detail
 // ---------------------------------------------------------------------------
+
+// Generic meter: a filled track from `min` to `max`, current value's fill,
+// plus optional reference ticks (peer avg, industry median, etc). Renders a
+// "pending" track (no fill/ticks) if any required number is missing --
+// never fabricates a position for a TBD value or benchmark.
+function meterHtml(label, current, min, max, marks, pendingReason) {
+  if (current === null || min === null || max === null || max === min) {
+    return `
+      <div class="meter-block">
+        <div class="meter-title"><span>${escapeHtml(label)}</span></div>
+        <div class="meter-track pending"></div>
+        <div class="meter-labels"><span>${pendingReason || benchmarkPendingBadge()}</span></div>
+      </div>`;
+  }
+  const pct = clamp(((current - min) / (max - min)) * 100, 0, 100);
+  const ticks = (marks || [])
+    .filter((mk) => mk.value !== null && mk.value !== undefined)
+    .map((mk) => {
+      const mp = clamp(((mk.value - min) / (max - min)) * 100, 0, 100);
+      return `<div class="meter-tick tick-muted" style="left:${mp}%;" title="${escapeHtml(mk.label)}: ${mk.value}"></div>`;
+    })
+    .join("");
+  const fmt = (v) => (Math.abs(v) >= 100 ? Math.round(v).toLocaleString() : Number(v.toFixed(2)));
+  return `
+    <div class="meter-block">
+      <div class="meter-title"><span>${escapeHtml(label)}</span><span>${fmt(current)}</span></div>
+      <div class="meter-track"><div class="meter-fill" style="width:${pct}%;"></div>${ticks}</div>
+      <div class="meter-labels"><span>${fmt(min)}</span><span>${fmt(max)}</span></div>
+    </div>`;
+}
+
 function renderMetricDetail(metricId) {
   const m = DL.getMetric(metricId);
   if (!m) return "<p>Unknown metric.</p>";
 
   const hasTS = DL.hasTimeseries(metricId);
-  const hasBench = m.peer_avg !== null || m.industry_median !== null;
+  const pillarChipClass = m.pillar === "Environmental" ? "chip-e" : m.pillar === "Social" ? "chip-s" : "chip-g";
 
-  let gaugeHtml;
-  if (m.company_value === null) {
-    gaugeHtml = `
-      <div class="gauge-wrap">
-        <div class="gauge-track pending"></div>
-        <div class="gauge-labels"><span>${pendingBadge()} Value not yet sourced</span></div>
+  // --- Definition & calculation panel ---
+  let formulaHtml;
+  if (m.numerator && m.denominator) {
+    formulaHtml = `
+      <div class="formula-box">
+        <span class="num">${escapeHtml(m.numerator)}</span>
+        <span class="op">&divide;</span>
+        <span class="den">${escapeHtml(m.denominator)}</span>
+        <span class="op">=</span>
+        <span>${escapeHtml(m.unit)}</span>
       </div>`;
-  } else if (m.company_value_numeric === null || !hasBench) {
-    gaugeHtml = `
-      <div class="gauge-wrap">
-        <div class="gauge-track pending"></div>
-        <div class="gauge-labels"><span>${benchmarkPendingBadge()} ${m.company_value_numeric === null ? "(value is non-numeric/compound; no gauge)" : ""}</span></div>
-      </div>`;
+  } else if (m.numerator) {
+    formulaHtml = `<div class="formula-box"><span class="num">${escapeHtml(m.numerator)}</span><span class="op">=</span><span>${escapeHtml(m.unit)}</span></div>`;
   } else {
-    const pa = m.peer_avg ?? m.industry_median;
-    const lo = Math.min(m.company_value_numeric, pa) * 0.7;
-    const hi = Math.max(m.company_value_numeric, pa) * 1.3 || 1;
-    const pct = clamp(((m.company_value_numeric - lo) / (hi - lo)) * 100, 0, 100);
-    gaugeHtml = `
-      <div class="gauge-wrap">
-        <div class="gauge-track" style="position:relative;">
-          <div class="gauge-marker" style="left:${pct}%;" title="Company value: ${m.company_value_numeric}"></div>
-        </div>
-        <div class="gauge-labels"><span>Company: ${m.company_value_numeric}</span><span>Peer avg: ${pa}</span></div>
-      </div>`;
+    formulaHtml = `<div class="formula-box">Directly measured value, not a computed ratio.</div>`;
   }
 
-  let chartsHtml;
-  if (!hasTS) {
-    chartsHtml = `<div class="chart-box"><p>${pendingBadge()} No time-series available for this metric (company_value is not yet sourced, or the value is non-numeric).</p></div>`;
+  const definitionPanel = `
+    <div class="panel">
+      <h3>Definition &amp; calculation</h3>
+      <div class="panel-sub">Read verbatim from esg_metrics_master.csv</div>
+      <p style="font-size:13px;margin:0 0 4px 0;">${escapeHtml(m.definition)}</p>
+      ${formulaHtml}
+      <dl class="kv-list">
+        <dt>Source document</dt><dd>${escapeHtml(m.source_document)}<br><a href="${escapeHtml(m.source_link)}" target="_blank" rel="noopener">${escapeHtml(m.source_link)}</a></dd>
+        <dt>Owner</dt><dd>${escapeHtml(m.owner)}</dd>
+        <dt>Reporting frequency</dt><dd>${escapeHtml(m.frequency)}</dd>
+        <dt>Quality flag</dt><dd>${escapeHtml(m.quality_flag)}</dd>
+        <dt>Last updated</dt><dd>${escapeHtml(m.last_updated)}</dd>
+      </dl>
+    </div>`;
+
+  // --- Positioning panel: peer/industry meter + own 2yr historical range meter ---
+  // Pending unless there's BOTH a numeric company value AND at least one real
+  // benchmark to compare it against -- otherwise the fill has nothing to show
+  // a position relative to, and a bare bar would misleadingly read as "at par".
+  const hasBenchmark = m.peer_avg !== null || m.industry_median !== null;
+  const canShowPeerMeter = m.company_value_numeric !== null && hasBenchmark;
+  const peerMeter = meterHtml(
+    "vs. peer avg / industry median",
+    canShowPeerMeter ? m.company_value_numeric : null,
+    canShowPeerMeter ? Math.min(m.company_value_numeric, m.peer_avg ?? m.company_value_numeric, m.industry_median ?? m.company_value_numeric) * 0.85 : null,
+    canShowPeerMeter ? Math.max(m.company_value_numeric, m.peer_avg ?? m.company_value_numeric, m.industry_median ?? m.company_value_numeric) * 1.15 || 1 : null,
+    [
+      { value: m.peer_avg, label: "Peer avg" },
+      { value: m.industry_median, label: "Industry median" },
+    ],
+    m.company_value === null ? pendingBadge() : benchmarkPendingBadge()
+  );
+
+  let rangeMeter;
+  if (hasTS) {
+    const s2y = DL.getTimeseries(metricId, 730);
+    const values = s2y.map((r) => r.value);
+    const lo = Math.min(...values);
+    const hi = Math.max(...values);
+    const latest = values[values.length - 1];
+    rangeMeter = meterHtml("vs. own 2-year range (illustrative)", latest, lo, hi, []);
   } else {
-    chartsHtml = `
-      <p class="synthetic-note">${SYNTHETIC_LABEL}</p>
-      <div class="chart-box">
-        <h4>15-day vs. 30-day</h4>
+    rangeMeter = meterHtml("vs. own 2-year range (illustrative)", null, null, null, [], pendingBadge());
+  }
+
+  const positionPanel = `
+    <div class="panel">
+      <h3>Where this stands</h3>
+      <div class="panel-sub">Real peer_avg/industry_median from the CSV, plus the metric's own historical range from the synthetic series</div>
+      ${peerMeter}
+      ${rangeMeter}
+    </div>`;
+
+  // --- Trend / bar chart panels ---
+  let shortPanel, longPanel, barPanel;
+  if (!hasTS) {
+    const pendingP = `<div class="panel"><h3>${pendingBadge()}</h3><p class="panel-sub">No time-series for this metric &mdash; company_value is not yet sourced, or the value is non-numeric/categorical (see quality flag).</p></div>`;
+    shortPanel = pendingP;
+    longPanel = pendingP;
+    barPanel = pendingP;
+  } else {
+    shortPanel = `
+      <div class="panel">
+        <h3>Short-term trend</h3>
+        <div class="panel-sub">${SYNTHETIC_LABEL}</div>
         <canvas id="chart-short"></canvas>
         <div id="outlier-short"></div>
-      </div>
-      <div class="chart-box">
-        <h4>1-year vs. 2-year (monthly points)</h4>
+      </div>`;
+    longPanel = `
+      <div class="panel">
+        <h3>Long-term trend</h3>
+        <div class="panel-sub">${SYNTHETIC_LABEL}</div>
         <canvas id="chart-long"></canvas>
         <div id="outlier-long"></div>
+      </div>`;
+    barPanel = `
+      <div class="panel">
+        <h3>Trailing 12 months</h3>
+        <div class="panel-sub">Same synthetic series, resampled to one bar per month</div>
+        <canvas id="chart-bar"></canvas>
       </div>`;
   }
 
   return `
     <span class="back-link" id="back-pillar">&larr; ${m.pillar}</span>
-    <header class="app-header" style="padding:0 0 8px 0;">
-      <h1>${escapeHtml(m.metric_name)}</h1>
-      <div class="fy-label">${m.pillar} &middot; ${escapeHtml(m.metric_id)}</div>
-    </header>
-    <div class="detail-grid">
-      <div>
-        ${gaugeHtml}
-        ${chartsHtml}
+
+    <div class="hero-card">
+      <div class="hero-value-block">
+        <div class="hero-label"><span class="${pillarChipClass}">${m.pillar}</span> &middot; ${escapeHtml(m.metric_id)} &middot; ${escapeHtml(m.metric_name)} ${infoIcon(m.definition)}</div>
+        <span class="hero-figure">${m.company_value === null ? pendingBadge() : escapeHtml(String(m.company_value))}</span>
+        ${m.company_value !== null && unitSuffix(m) ? `<span class="hero-unit">${escapeHtml(unitSuffix(m).trim())}</span>` : ""}
       </div>
-      <div>
-        <dl class="kv-list">
-          <dt>Definition</dt><dd>${escapeHtml(m.definition)}</dd>
-          <dt>Unit</dt><dd>${escapeHtml(m.unit)}</dd>
-          <dt>Calculation</dt><dd>${m.numerator ? escapeHtml(m.numerator) : "&mdash;"} ${m.denominator ? "/ " + escapeHtml(m.denominator) : ""}</dd>
-          <dt>Current value</dt><dd>${formatValue(m)}</dd>
-          <dt>Peer average</dt><dd>${m.peer_avg === null ? benchmarkPendingBadge() : escapeHtml(String(m.peer_avg))}</dd>
-          <dt>Industry median</dt><dd>${m.industry_median === null ? benchmarkPendingBadge() : escapeHtml(String(m.industry_median))}</dd>
-          <dt>Source</dt><dd>${escapeHtml(m.source_document)}<br><a href="${escapeHtml(m.source_link)}" target="_blank" rel="noopener">${escapeHtml(m.source_link)}</a></dd>
-          <dt>Owner</dt><dd>${escapeHtml(m.owner)}</dd>
-          <dt>Frequency</dt><dd>${escapeHtml(m.frequency)}</dd>
-          <dt>Quality flag</dt><dd>${escapeHtml(m.quality_flag)}</dd>
-        </dl>
-        <button class="btn" id="add-data-btn">Add your own data for this metric</button>
+      <div class="hero-chips">
+        ${percentileBadge(metricId)}
+        ${yoyChip(m)}
+        <button class="btn secondary" id="add-data-btn">Add your own data</button>
       </div>
     </div>
+
+    <div class="panel-grid">${definitionPanel}${positionPanel}</div>
+    <div class="panel-grid">${shortPanel}${longPanel}</div>
+    <div class="panel-grid wide">${barPanel}</div>
   `;
 }
 
-function lineChart(canvasId, seriesA, labelA, seriesB, labelB, outlierElId) {
+function lineChart(canvasId, seriesA, labelA, seriesB, labelB, outlierElId, accent) {
+  const accentHex = accent?.hex || "#3987e5";
+  const accentWash = accent?.wash || "rgba(57,135,229,0.1)";
   const outA = detectOutliers(seriesA);
   const outB = detectOutliers(seriesB);
+  const offset = seriesB.length - seriesA.length;
   const ctx = document.getElementById(canvasId).getContext("2d");
   const chart = new Chart(ctx, {
     type: "line",
@@ -419,29 +565,28 @@ function lineChart(canvasId, seriesA, labelA, seriesB, labelB, outlierElId) {
         {
           label: labelB,
           data: seriesB.map((r) => r.value),
-          borderColor: "#9fb0c3",
-          borderWidth: 1,
+          borderColor: "#6e6d68",
+          borderWidth: 2,
           pointRadius: (ctx) => (outB[ctx.dataIndex]?.isOutlier ? 4 : 0),
-          pointBackgroundColor: "#e2604f",
+          pointBackgroundColor: "#e66767",
+          pointBorderColor: "#1a1a19",
+          pointBorderWidth: 2,
           tension: 0.25,
         },
         {
           label: labelA,
-          data: (() => {
-            const offset = seriesB.length - seriesA.length;
-            return seriesB.map((_, i) => {
-              const a = seriesA[i - offset];
-              return a ? a.value : null;
-            });
-          })(),
-          borderColor: "#4fb8e8",
+          data: seriesB.map((_, i) => {
+            const a = seriesA[i - offset];
+            return a ? a.value : null;
+          }),
+          borderColor: accentHex,
+          backgroundColor: accentWash,
+          fill: true,
           borderWidth: 2,
-          pointRadius: (ctx) => {
-            const offset = seriesB.length - seriesA.length;
-            const a = outA[ctx.dataIndex - offset];
-            return a?.isOutlier ? 4 : 0;
-          },
-          pointBackgroundColor: "#e2604f",
+          pointRadius: (ctx) => (outA[ctx.dataIndex - offset]?.isOutlier ? 4 : 0),
+          pointBackgroundColor: "#e66767",
+          pointBorderColor: "#1a1a19",
+          pointBorderWidth: 2,
           spanGaps: true,
           tension: 0.25,
         },
@@ -449,10 +594,11 @@ function lineChart(canvasId, seriesA, labelA, seriesB, labelB, outlierElId) {
     },
     options: {
       responsive: true,
-      plugins: { legend: { display: true, labels: { color: "#e7edf5" } } },
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: true, labels: { color: "#c3c2b7", boxWidth: 12, font: { size: 11 } } } },
       scales: {
-        x: { ticks: { color: "#9fb0c3", maxTicksLimit: 8 }, grid: { color: "#2a3648" } },
-        y: { ticks: { color: "#9fb0c3" }, grid: { color: "#2a3648" } },
+        x: { ticks: { color: "#898781", maxTicksLimit: 8 }, grid: { color: "#2c2c2a" } },
+        y: { ticks: { color: "#898781" }, grid: { color: "#2c2c2a" } },
       },
     },
   });
@@ -463,12 +609,41 @@ function lineChart(canvasId, seriesA, labelA, seriesB, labelB, outlierElId) {
   const total = flaggedA + flaggedB;
   document.getElementById(outlierElId).innerHTML =
     total > 0
-      ? `<div class="outlier-note">${total} potential outlier${total > 1 ? "s" : ""} detected (|z-score| &gt; ${OUTLIER_Z_THRESHOLD} SD) &mdash; review source data.</div>`
-      : `<div class="outlier-note" style="opacity:0.6;">No outliers beyond |z-score| &gt; ${OUTLIER_Z_THRESHOLD} SD.</div>`;
+      ? `<div class="status-note warn"><span class="dot"></span>${total} potential outlier${total > 1 ? "s" : ""} detected (|z-score| &gt; ${OUTLIER_Z_THRESHOLD} SD) &mdash; review source data.</div>`
+      : `<div class="status-note ok"><span class="dot"></span>No outliers beyond |z-score| &gt; ${OUTLIER_Z_THRESHOLD} SD.</div>`;
+}
+
+function monthlyBarChart(canvasId, series, accent) {
+  const last12 = series.slice(-12);
+  const ctx = document.getElementById(canvasId).getContext("2d");
+  const chart = new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels: last12.map((r) => r.date.slice(0, 7)),
+      datasets: [
+        {
+          data: last12.map((r) => r.value),
+          backgroundColor: (accent?.hex || "#3987e5") + "99",
+          borderRadius: 4,
+          maxBarThickness: 22,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: "#898781" }, grid: { display: false } },
+        y: { ticks: { color: "#898781" }, grid: { color: "#2c2c2a" } },
+      },
+    },
+  });
+  activeCharts.push(chart);
 }
 
 function wireMetricDetail(metricId) {
   const m = DL.getMetric(metricId);
+  const accent = PILLAR_ACCENT[m.pillar];
   document.getElementById("back-pillar").addEventListener("click", () => navigate("pillar/" + m.pillar));
   document.getElementById("add-data-btn").addEventListener("click", () => navigate("entry/" + metricId));
 
@@ -476,11 +651,13 @@ function wireMetricDetail(metricId) {
 
   const s15 = DL.getTimeseries(metricId, 15);
   const s30 = DL.getTimeseries(metricId, 30);
-  lineChart("chart-short", s15, "15-day", s30, "30-day", "outlier-short");
+  lineChart("chart-short", s15, "15-day", s30, "30-day", "outlier-short", accent);
 
   const s1y = DL.getTimeseries(metricId, 365);
   const s2y = DL.getTimeseries(metricId, 730);
-  lineChart("chart-long", s1y, "1-year (monthly)", s2y, "2-year (monthly)", "outlier-long");
+  lineChart("chart-long", s1y, "1-year (monthly)", s2y, "2-year (monthly)", "outlier-long", accent);
+
+  monthlyBarChart("chart-bar", s2y, accent);
 }
 
 // ---------------------------------------------------------------------------
